@@ -65,6 +65,8 @@ struct ImuState
   double roll = 0.0;       // 小yaw 板横滚
   double upper_yaw = 0.0;  // 小yaw 世界系绝对 yaw，[0, 2π)
   double lower_yaw = 0.0;  // 大yaw 世界系绝对 yaw，[0, 2π)
+  bool gimbal_enable = false;    // 下位机云台软件使能，0 时电机不驱动
+  bool autoaim_enabled = false;  // MCU 对自瞄的最终裁决，视觉只服从不自裁
 };
 
 }  // namespace io

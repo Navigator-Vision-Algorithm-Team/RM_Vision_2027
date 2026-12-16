@@ -188,7 +188,7 @@ R_gimbal2world = Rz(s.lower_yaw) * Ry(s.pitch) * Rx(s.roll);     // 小yaw 板�
 | `io::Command::control` 删除 | 下位机报文本就没有该位；"不接管时保持姿态"由状态机 `finalize()` 统一回填当前角度 |
 | 导航速度不再经视觉进程 | 导航链路延迟更低；`cmd_nav` 通道在视觉侧移除 |
 | 增加 `Health.schema_version` 握手 | 两端头文件不同步会在启动时明确报错，而非静默错位 |
-| 自旋由 `tasks/spin_decision` 统一决策 | 无有效瞄准角时 yaw 扫描 + pitch 点头，连续丢失 <5 帧保持姿态；带 5 帧短滞回，从失瞄点接续 |
+| 自旋由 `tasks/spin_decision` 统一决策 | 无有效瞄准角时 yaw 扫描 + pitch 点头，连续丢失 <5 帧保持姿态；带 5 帧短滞回，从失瞄点接续；顶层配置 `enable_spin_search: false` 可关闭自旋，关闭后无解只保持当前姿态并禁火 |
 | 下行多一跳 IPC | 实测 `last_latency_us` 用于开火时序重新标定；通常由几十微秒级开销 |
 | 下发集中在主循环末尾 | 每轮最多一次 `send`，且无有效瞄准角时强制停火 |
 

@@ -101,10 +101,14 @@ int main(int argc, char * argv[])
   // 返回升序去重列表，支持 [1, 3] 这类任意组合，不再要求从 1 连续递增。
   const std::vector<int> omni_ids = omniperception::resolve_omni_camera_ids(yaml);
 
-  // 单主相机（omni_ids 为空）时，丢失目标后的云台行为开关：
-  // 没有有效瞄准角时由 tasks/spin_decision 统一执行 yaw 扫描 + pitch 点头，无开关
+  // 丢失目标后的云台行为开关：enable_spin_search=true（缺省）时由 tasks/spin_decision
+  // 统一执行 yaw 有界扫掠 + pitch 点头；false 时无解只保持当前姿态并禁火。
+  // 仅在启动时读取，运行中改配置需重启进程。
+  const bool enable_spin_search =
+    yaml["enable_spin_search"] ? yaml["enable_spin_search"].as<bool>() : true;
+  tools::logger()->info("[Main] enable_spin_search={}", enable_spin_search);
   // 状态机实例：跨帧保存当前状态，是本文件唯一的模式记忆
-  sentry_fsm::Fsm fsm;
+  sentry_fsm::Fsm fsm(enable_spin_search);
   // 缓冲时间， 确保全向相机初始化完成，避免出现空帧，但是我们的全向相机和主相机并不在同一个物理链路上，所以这个sleep并没有非常的必要
   // if (!omni_ids.empty()) {
   //   std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -250,6 +254,10 @@ int main(int argc, char * argv[])
   auto last_main_frame = std::chrono::steady_clock::now();
   bool camera_stall_warning_logged = false;
 
+  bool last_link_ok = false;
+  bool last_gimbal_enable = false;
+  bool last_autoaim_enabled = false;
+
   while (!exiter.exit()) {
     // 开赛前关闭推理：相机仍持续出图（主相机帧照常入队，供录像使用）
     pipeline.set_inference_enabled(serial_board.is_game_started());
@@ -325,8 +333,22 @@ int main(int argc, char * argv[])
 
     Eigen::Vector3d gimbal_pos = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
 
-    if (serial_board.reset_pending()) {
+    const bool mcu_reset = serial_board.reset_pending();
+    if (mcu_reset) {
       tracker.reset();
+    }
+    const bool link_ok = serial_board.link_ok();
+    const bool link_recovered = link_ok && !last_link_ok;
+    last_link_ok = link_ok;
+    // 云台使能或 MCU 自瞄裁决 0→1 时，控制权刚交回视觉：必须按当前实测姿态重新捕获保持角。
+    // 否则会沿用程序启动时锁存的旧姿态，表现为一开自瞄就“回零/回旧位置”。
+    const bool gimbal_started = imu.gimbal_enable && !last_gimbal_enable;
+    const bool autoaim_started = imu.autoaim_enabled && !last_autoaim_enabled;
+    last_gimbal_enable = imu.gimbal_enable;
+    last_autoaim_enabled = imu.autoaim_enabled;
+    // MCU 重启或链路恢复后，同样清掉旧保持角，按当前实测姿态重新捕获。
+    if (mcu_reset || link_recovered || gimbal_started || autoaim_started) {
+      fsm.reset_hold();
     }
 
     // ---- 状态机：由当前状态决定本帧走哪条瞄准路径 ----
@@ -353,6 +375,22 @@ int main(int argc, char * argv[])
 
     io::Command command = fctx.cmd;
     tools::VideoOverlay overlay;  // 录像覆盖层，由状态机路径填充
+
+    // 关闭自旋后的诊断：每秒打印一次“实测角 vs 下发角”。
+    // 若 yaw_cmd 一直跟着 yaw_meas 变，说明下发的是实时反馈角而不是固定保持角；
+    // 若两者相等且云台仍转，则转动来自下位机/底盘，而不是视觉自旋逻辑。
+    if (!enable_spin_search) {
+      static std::chrono::steady_clock::time_point last_spin_log{};
+      const auto now_log = std::chrono::steady_clock::now();
+      if (now_log - last_spin_log > std::chrono::seconds(1)) {
+        last_spin_log = now_log;
+        tools::logger()->info(
+          "[spin-check] state={} main_path={} has_aim={} yaw_meas={:.3f} yaw_cmd={:.3f} "
+          "base={:.3f} tracker={}",
+          fsm.state_name(), main_path, fctx.has_aim, gimbal_pos[0], command.yaw, omni_base_yaw,
+          tracker.state());
+      }
+    }
 
     if (main_path) {
       // 热量保护：枪管热量到 0x0201 上限前 heat_stop_margin 就停止开火

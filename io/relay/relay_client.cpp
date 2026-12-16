@@ -247,6 +247,9 @@ ImuState RelayClient::interpolate_locked(int64_t t_ns) const
     out.roll = a.state.roll + alpha * (b.state.roll - a.state.roll);
     out.upper_yaw = a.state.upper_yaw + alpha * (b.state.upper_yaw - a.state.upper_yaw);
     out.lower_yaw = a.state.lower_yaw + alpha * (b.state.lower_yaw - a.state.lower_yaw);
+    // 使能位是离散量，取后帧（最新状态），不插值
+    out.gimbal_enable = b.state.gimbal_enable;
+    out.autoaim_enabled = b.state.autoaim_enabled;
     return out;
   }
   return imu_samples_.back().state;

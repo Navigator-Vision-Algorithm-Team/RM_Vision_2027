@@ -17,6 +17,8 @@ ImuState from_wire(const info_relay::msg::Imu & sample)
   state.upper_yaw = sample.yaw_rad;
   // 关节角是"小yaw 相对大yaw"的差值，因此大yaw 世界角 = 小yaw 世界角 - 关节角
   state.lower_yaw = static_cast<double>(sample.yaw_rad) - static_cast<double>(sample.upper_yaw_rad);
+  state.gimbal_enable = sample.gimbal_enable != 0;
+  state.autoaim_enabled = sample.autoaim_enabled != 0;
   return state;
 }
 

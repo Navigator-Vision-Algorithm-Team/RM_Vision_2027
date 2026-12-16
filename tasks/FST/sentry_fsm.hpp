@@ -119,6 +119,9 @@ struct Context
 class Fsm
 {
 public:
+  // 构造：spin_enabled=false 时关闭空闲/搜索态的自旋兜底，无解只保持当前姿态
+  explicit Fsm(bool spin_enabled = true) : spin_enabled_(spin_enabled) {}
+
   // 功能：推进一帧
   // 输入：
   //   ctx  本帧上下文，调用方负责填充输入区；输出区由本函数写入
@@ -132,6 +135,12 @@ public:
 
   // 返回值：当前状态名，供 HUD 与日志使用
   const char * state_name() const { return to_string(state_); }
+
+  // 功能：清除原地保持姿态的锁存，使下一次无解时重新捕获当前实测姿态
+  // 输入：无
+  // 输出：无
+  // 备注：链路断开/恢复或 MCU 重启后调用，避免恢复后把云台拉回断链前的旧角度
+  void reset_hold();
 
   // 返回值：累计非法转移次数，部署自检时可读
   uint64_t illegal_transitions() const { return illegal_; }
@@ -176,9 +185,16 @@ private:
   // 功能：把本帧指令结算成最终可下发形态（唯一出口，所有路径都必须经过）
   // 输入：
   //   ctx  本帧上下文，读取 has_aim 并修正 ctx.cmd
-  // 输出：无；没有有效瞄准角时回填当前姿态并清开火位
-  // 备注：由 tick() 的两个返回路径统一调用；调用方拿到的 cmd 不再需要二次加工
+  // 输出：无；没有有效瞄准角时按状态决定回填姿态的方式
+  // 备注：空闲/搜索态无解时由 SpinDecision 给自旋角；跟踪/换目标态禁止自旋，
+  //       无解时只保持当前姿态并禁火。由 tick() 的两条返回路径统一调用。
   void finalize(Context & ctx);
+
+  // 功能：把云台保持在“不再检索”时的固定姿态并禁火。
+  // 备注：spin_enabled_=false 时，姿态只在第一次无解时捕获一次；之后不再
+  //       跟随实时 IMU 角度，避免下位机把“当前角度”当成不断变化的目标
+  //       而持续转动。spin_enabled_=true 时保持原有实时回填行为。
+  void hold_pose(Context & ctx);
 
   // 功能：由 tracker 状态推导事件
   // 输入：ctx 本帧上下文
@@ -188,8 +204,13 @@ private:
 
   State state_ = State::kIdleNoOmni;  // 当前状态
   uint64_t illegal_ = 0;              // 非法转移累计次数，用于限流报错与自检
+  int lost_frames_ = 0;               // 跟踪态连续观察到 tracker=lost 的帧数（丢失确认）
 
-  spin_decision::SpinDecision spin_;  // 无有效瞄准角时的统一自旋决策
+  bool spin_enabled_ = true;          // 配置 enable_spin_search 的进程内副本
+  double hold_yaw_ = 0;               // 关闭自旋后保持的固定 yaw（首次无解时捕获）
+  double hold_pitch_ = 0;             // 关闭自旋后保持的固定 pitch
+  bool hold_pose_valid_ = false;      // 本轮无解序列是否已捕获保持姿态
+  spin_decision::SpinDecision spin_;  // 仅空闲/搜索态使用的统一自旋决策
 };
 
 }  // namespace sentry_fsm

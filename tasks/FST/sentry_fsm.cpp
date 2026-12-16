@@ -44,6 +44,10 @@ constexpr State kTable[kStateCount][kEventCount] = {
 // 备注：越界（kCount）按最后一行/列处理不会发生——调用方只传合法枚举
 constexpr size_t idx(State s) { return static_cast<size_t>(s); }
 constexpr size_t idx(Event e) { return static_cast<size_t>(e); }
+
+// 离开跟踪态前的丢失确认帧数：tracker 报告 lost 后再连续观察这么多帧，
+// 避免单帧误判把 tracking 直接甩到 search/idle，造成状态高频抖动。
+constexpr int kLostConfirmFrames = 3;
 }  // namespace
 
 const char * to_string(State s)
@@ -92,6 +96,13 @@ Event Fsm::observe_event(const Context & ctx)
 
 void Fsm::check(Event ev)
 {
+  // 跟踪态丢失确认：tracker 报 lost 后不立刻退状态，连续 kLostConfirmFrames
+  // 帧都丢失才真正离开 tracking。单帧的 PnP/发散/NIS 误判不该打断已锁定目标。
+  if (state_ == State::kTracking && ev == Event::kLost) {
+    if (++lost_frames_ < kLostConfirmFrames) return;
+  }
+  lost_frames_ = 0;
+
   const State next = kTable[idx(state_)][idx(ev)];
   if (next == State::kCount) {
     // 主循环不能因为一次状态异常停摆：计数 + 限流报错 + 保持原状态
@@ -128,8 +139,8 @@ void Fsm::prepare(Context & ctx)
 
 void Fsm::on_idle(Context & ctx)
 {
-  // 无全向且主相机丢失：本帧不产出瞄准角，统一交给 finalize() 调用自旋决策。
-  // 不再有"自旋开关"——自旋是无条件兜底行为。
+  // 无全向且主相机丢失：本帧不产出瞄准角，统一交给 finalize() 决定是否自旋。
+  // 配置开关 enable_spin_search=false 时，finalize 只保持当前姿态并禁火。
   ctx.has_aim = false;
   ctx.cmd.shoot = false;
   check(Event::kIdle);
@@ -208,14 +219,62 @@ void Fsm::on_tracking(Context & ctx)
   check(observe_event(ctx));
 }
 
+void Fsm::reset_hold()
+{
+  hold_pose_valid_ = false;
+}
+
+void Fsm::hold_pose(Context & ctx)
+{
+  if (!spin_enabled_) {
+    // 关闭自旋后不能每帧下发“当前 IMU 角度”：下位机把每条 0x0400 都当作
+    // 新的目标角执行，若目标角随反馈一起移动，云台会被持续推着转。
+    // 只在进入无解序列的第一帧锁定一次姿态，之后下发固定角度。
+    if (!hold_pose_valid_) {
+      hold_yaw_ = ctx.gimbal_pos[0];
+      hold_pitch_ = ctx.gimbal_pos[1];
+      hold_pose_valid_ = true;
+    }
+    ctx.cmd.yaw = hold_yaw_;
+    ctx.cmd.pitch = hold_pitch_;
+  } else {
+    ctx.cmd.yaw = ctx.gimbal_pos[0];
+    ctx.cmd.pitch = ctx.gimbal_pos[1];
+  }
+  ctx.cmd.shoot = false;
+}
+
 void Fsm::finalize(Context & ctx)
 {
   // 唯一出口：所有状态函数只负责设置 has_aim，最终姿态在这里一次结算。
-  // 连续丢失帧的检查、确认期是否更新角度，全部由 SpinDecision 内部完成；
-  // 这里只决定"用自旋决策的角度"还是"保留状态函数算出的目标角"。
+
+  // 命中有效目标：解锁保持姿态，让下一次丢失时重新捕获当前角度。
+  if (ctx.has_aim) hold_pose_valid_ = false;
+
+  // 跟踪/换目标态禁止任何检索（自旋）介入：已经锁定目标时，哪怕 aimer 本帧
+  // 无解（EKF 未收敛、弹道无解、新目标未观测到），也只保持当前姿态并禁火，
+  // 绝不能让自旋把云台甩离目标——这正是日志里 tracking→search→idle 抖动后
+  // 目标再次丢失的重要原因。
+  // 以 has_aim=true 调用 spin 只为刷新点头锚点、清零确认计数：退出跟踪后
+  // 自旋从当前姿态重新起算，而不是沿用跟踪期间的空转。
+  if (state_ == State::kTracking || state_ == State::kSwitching) {
+    spin_.update(ctx.timestamp, ctx.gimbal_pos, ctx.omni_base_yaw, true);
+    if (!ctx.has_aim) hold_pose(ctx);
+    return;
+  }
+
+  // 空闲/搜索态：连续丢失帧的检查、确认期是否更新角度，全部由 SpinDecision
+  // 内部完成；这里只决定"用自旋决策的角度"还是"保留状态函数算出的目标角"。
   // 无论本帧是否有目标都要调用：spin_decision 依赖 has_aim 事件清零确认计数
-  const auto spin = spin_.update(ctx.timestamp, ctx.gimbal_pos, ctx.has_aim);
+  const auto spin =
+    spin_.update(ctx.timestamp, ctx.gimbal_pos, ctx.omni_base_yaw, ctx.has_aim);
   if (ctx.has_aim) return;  // 保留状态函数算出的目标角，不覆盖
+
+  // 配置开关关闭：不采用自旋角，云台原地保持并禁火（与跟踪态丢解一致）
+  if (!spin_enabled_) {
+    hold_pose(ctx);
+    return;
+  }
 
   ctx.cmd.yaw = spin.yaw;
   ctx.cmd.pitch = spin.pitch;
@@ -224,11 +283,17 @@ void Fsm::finalize(Context & ctx)
 
 bool Fsm::tick(Context & ctx)
 {
-  ctx.cmd = io::Command{false, 0, 0};
+  ctx.cmd = io::Command{false, ctx.gimbal_pos[0], ctx.gimbal_pos[1]};
   ctx.has_aim = false;
 
-  // 空闲条件：没有全向相机、主相机无检测、tracker 丢失
-  const bool idle = !ctx.has_omni && ctx.armors.empty() && ctx.tracker.state() == "lost";
+  // 空闲条件：没有全向相机、主相机无检测、tracker 丢失。
+  // 跟踪态还在丢失确认窗口内时不能走空闲捷径，否则会绕过 check() 的确认，
+  // 直接 tracking -> idle，把上锁目标丢掉。
+  const bool tracking_lost_pending =
+    state_ == State::kTracking && ctx.tracker.state() == "lost" &&
+    lost_frames_ < kLostConfirmFrames;
+  const bool idle = !ctx.has_omni && ctx.armors.empty() && ctx.tracker.state() == "lost" &&
+                    !tracking_lost_pending;
   if (idle) {
     on_idle(ctx);
     finalize(ctx);

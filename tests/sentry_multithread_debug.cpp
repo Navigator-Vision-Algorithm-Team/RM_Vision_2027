@@ -195,7 +195,10 @@ int main(int argc, char * argv[])
   };
 
   // 状态机实例与主入口共用同一实现，保证两条入口的行为不会分叉
-  sentry_fsm::Fsm fsm;
+  const bool enable_spin_search =
+    yaml["enable_spin_search"] ? yaml["enable_spin_search"].as<bool>() : true;
+  tools::logger()->info("[DebugMain] enable_spin_search={}", enable_spin_search);
+  sentry_fsm::Fsm fsm(enable_spin_search);
   std::function<void()> refresh_fn = refresh_enemy_color;
 
   // 多相机推理池：每个相机一个独立 YOLO 实例 + 一个绑定固定 CPU 核的线程
@@ -240,6 +243,10 @@ int main(int argc, char * argv[])
   auto last_stall_log = last_main_frame;
 
   // rclcpp 接管 SIGTERM 时只置 shutdown 标志，需要一并检查 rclcpp::ok()
+  bool last_link_ok = false;
+  bool last_gimbal_enable = false;
+  bool last_autoaim_enabled = false;
+
   while (!exiter.exit()) {
     refresh_enemy_color();
 
@@ -331,8 +338,22 @@ int main(int argc, char * argv[])
 
     Eigen::Vector3d gimbal_pos = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
 
-    if (serial_board.reset_pending()) {
+    const bool mcu_reset = serial_board.reset_pending();
+    if (mcu_reset) {
       tracker.reset();
+    }
+    const bool link_ok = serial_board.link_ok();
+    const bool link_recovered = link_ok && !last_link_ok;
+    last_link_ok = link_ok;
+    // 云台使能或 MCU 自瞄裁决 0→1 时，控制权刚交回视觉：必须按当前实测姿态重新捕获保持角。
+    // 否则会沿用程序启动时锁存的旧姿态，表现为一开自瞄就“回零/回旧位置”。
+    const bool gimbal_started = imu.gimbal_enable && !last_gimbal_enable;
+    const bool autoaim_started = imu.autoaim_enabled && !last_autoaim_enabled;
+    last_gimbal_enable = imu.gimbal_enable;
+    last_autoaim_enabled = imu.autoaim_enabled;
+    // MCU 重启或链路恢复后，同样清掉旧保持角，按当前实测姿态重新捕获。
+    if (mcu_reset || link_recovered || gimbal_started || autoaim_started) {
+      fsm.reset_hold();
     }
 
     // ---- 状态机：与主入口共用 sentry_fsm ----

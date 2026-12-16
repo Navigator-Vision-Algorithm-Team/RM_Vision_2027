@@ -214,8 +214,10 @@ void Solver::optimize_yaw(Armor & armor) const
   constexpr int SEARCH_RANGE = 140;  // degree，在 ±70° 内按 1° 步长搜索
   constexpr double DEG = CV_PI / 180.0;
 
-  const Eigen::Vector3d gimbal_ypr = tools::eulers(R_gimbal2world_, 2, 1, 0);
-  const double yaw0 = tools::limit_rad(gimbal_ypr[0] - SEARCH_RANGE / 2 * DEG);
+  // 搜索窗必须以 PnP 直接给出的装甲板世界 yaw 为中心，不能用当前小yaw：
+  // 小yaw 转多少，窗口就跟着转多少，装甲板朝向估计被钉在窗边随云台走，
+  // 目标位置固定时 aim 输出也跟着小yaw 变（"刻意避让"现象）。
+  const double yaw0 = tools::limit_rad(armor.ypr_in_world[0] - SEARCH_RANGE / 2 * DEG);
 
   // 世界 -> 相机 的常量部分只算一次。原实现把这两步放在每轮投影里，40° 搜索窗
   // 意味着每帧每块装甲板重复做 140 次相同的矩阵乘。

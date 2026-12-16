@@ -70,10 +70,12 @@ omni_camera_ids: [] # input 1 ``` 4
 #       性能核优先，无需额外配置 CPU 核号；两套模版（四路 / 仅后置两路）共用本文件，
 #       只需改上面的编号列表。
 
-# ----- 自旋搜索（统一决策，无开关）-----
-# 当没有任何有效瞄准角时（无论是否配置全向相机），由 tasks/spin_decision 统一
-# 执行 yaw 扫描 + pitch 正弦点头；命中有效目标后立即退出并复位波形相位。
-# 步长、点头幅度与频率是该模块内的常量，不在此处配置。
+# ----- 自旋搜索开关 -----
+# true (缺省): 没有任何有效瞄准角时（无论是否配置全向相机），由 tasks/spin_decision
+#   统一执行 yaw 有界扫掠 + pitch 正弦点头；命中有效目标后立即退出并复位波形相位。
+# false: 关闭自旋。空闲/搜索态无解时云台保持当前姿态并禁火，不再扫掠/点头。
+# 仅在进程启动时读取，修改后需重启生效；扫掠步长/边界/点头幅度仍是模块内常量。
+enable_spin_search: false
 
 # ----- 全向相机 1 (sursign="omni1") -----
 camera_name_omni1: "hikrobot"
@@ -266,7 +268,7 @@ outpost_max_temp_lost_count: 75     # 前哨站目标最大临时丢失帧数
 #         tasks/auto_aim/tracker.cpp 的 set_target()，max_dt 见 tracker.cpp）
 
 # ----- 瞄准器 (Aimer) -----
-yaw_offset: -1.5                    # yaw 整体偏移 (度)，单枪管只调这一个 向左正
+yaw_offset: 0                    # yaw 整体偏移 (度)，单枪管只调这一个 向左正
 pitch_offset: 0.75                  # pitch 整体偏移 (度)向上正
 comming_angle: 60                   # 陀螺旋转 coming angle 阈值 (度)
 leaving_angle: 20                   # 陀螺旋转 leaving angle 阈值 (度)
