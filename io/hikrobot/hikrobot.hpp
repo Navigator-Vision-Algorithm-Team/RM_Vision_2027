@@ -38,8 +38,8 @@ private:
 
   std::string serial_number_;
 
-  // 相机生命周期（打开、参数下发、掉流巡检、停流、重启）全部由这一个线程负责，
-  // 海康 SDK 回调线程只处理帧数据，两者通过下面的原子量与队列通信。
+  // 相机生命周期（打开、参数下发、掉流巡检、停流、重启）与取帧全部由这一个线程负责，
+  // 通过下面的原子量与队列同外部通信。
   std::thread daemon_thread_;
   std::atomic<bool> daemon_quit_{false};
 
@@ -63,12 +63,8 @@ private:
   void set_float_value(const std::string & name, double value);
   void set_enum_value(const std::string & name, unsigned int value);
 
-  // SDK BGR callback — called from SDK internal thread when a frame is ready.
-  // The SDK manages USB transfers internally, avoiding per-camera polling threads
-  // competing for shared USB resources.
-  static void __stdcall on_image_callback(
-    unsigned char * pData, MV_FRAME_OUT_INFO_EX * pFrameInfo, void * pUser);
-  void on_frame(unsigned char * pData, MV_FRAME_OUT_INFO_EX * pFrameInfo);
+  // 零拷贝取帧：MV_CC_GetImageBuffer 返回 SDK 内部缓存指针，转换后直接入队，不再 clone。
+  void handle_frame(MV_FRAME_OUT & frame);
 };
 
 }  // namespace io

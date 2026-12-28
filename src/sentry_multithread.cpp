@@ -102,7 +102,7 @@ int main(int argc, char * argv[])
   const std::vector<int> omni_ids = omniperception::resolve_omni_camera_ids(yaml);
 
   // 丢失目标后的云台行为开关：enable_spin_search=true（缺省）时由 tasks/spin_decision
-  // 统一执行 yaw 有界扫掠 + pitch 点头；false 时无解只保持当前姿态并禁火。
+  // 统一执行 yaw 正弦扫描 + pitch 点头；false 时无解只保持当前姿态并禁火。
   // 仅在启动时读取，运行中改配置需重启进程。
   const bool enable_spin_search =
     yaml["enable_spin_search"] ? yaml["enable_spin_search"].as<bool>() : true;

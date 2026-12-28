@@ -190,15 +190,14 @@ cmake --build build --parallel
   **调用方（Fsm::finalize）保证只在 idle/search 态使用**；`base_yaw` 即 `ctx.omni_base_yaw`（大yaw 世界角）。
 - 有解：记录 `anchor_pitch_`（点头中心），`miss_count_=0`，`spinning_=false`，返回当前姿态；yaw 不记锚点，
   下一轮自旋按当时的相对角重新起扫。
-- （2026-12-09 修复）扫掠基准 `base_yaw_` 只在启动自旋那一帧捕获，之后输出 `limit_rad(base_yaw_ + rel)`；
-  不能每帧用实时 `base_yaw`——单yaw 构型下 `lower_yaw` 就是云台自身朝向，实时叠加会把目标角一直往前推，
-  表现为持续逆时针转；双yaw 构型下也会把大yaw 漂移叠加进扫掠区间。
-- 无解：`++miss_count_`，前 5 帧（`kConfirmFrames=5`）保持不动；第 5 帧开始有界扫掠：
-  相对角 `rel = limit_rad(小yaw 世界角 − 大yaw 世界角)`，默认逆时针（`rel` 增大），
-  每帧 `rel += kSpinYawStep`（**0.4 rad/帧**，决定速度，不决定转幅），到 `+80°`（小yaw ±90° 限位前留 10°）
-  反向顺时针，到 `−40°`（大yaw 顺时针侧 40°）再反向，往复；下发 `yaw = limit_rad(base_yaw_ + rel)`，
-  大yaw 不主动转。`pitch = anchor_pitch_ + 0.12*sin(2π*0.5*t)`。慢进快出（5 帧滞回），
-  `kPitchAmplitude=0.12`、`kPitchFrequencyHz=0.5`。全向或主相机一发现目标即 `has_aim=true`，自旋解除。
+- （2026-12-27 改）正弦扫描：`rel = limit_rad(小yaw 世界角 − 大yaw 世界角)`，小yaw 相对大yaw 的机械范围 ±90°；
+  无解 `++miss_count_`，前 5 帧（`kConfirmFrames=5`）保持不动；第 5 帧起按正弦曲线扫描：
+  `phase = sweep_phase0_ + elapsed * kSpinYawFrequencyHz`（0.5 Hz），`rel = 90°·sin((phase−0.5)·π)`；
+  到 +90° 后 phase 回零，下一帧直接回到 −90° 另一侧，继续同方向的正弦扫描（不反向）。
+  启动时用当前实测相对角反解 `sweep_phase0_`（`asin(rel/90°)/π+0.5`），第一帧无缝接上当前角度。
+  每帧 `yaw = limit_rad(当前 base_yaw + sweep_rel)`（`base_yaw` 取实时大yaw，大yaw 到限位跟随后基准跟着走）。
+  `pitch = anchor_pitch_ + 0.12*sin(2π*0.5*t)`。慢进快出（5 帧滞回），`kPitchAmplitude=0.12`、
+  `kPitchFrequencyHz=0.5`。全向或主相机一发现目标即 `has_aim=true`，自旋解除。
 
 ## 7. 配置与标定
 

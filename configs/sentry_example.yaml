@@ -72,11 +72,10 @@ omni_camera_ids: [] # input 1 ``` 4
 
 # ----- 自旋搜索开关 -----
 # true (缺省): 没有任何有效瞄准角时（无论是否配置全向相机），由 tasks/spin_decision
-#   统一执行 yaw 有界扫掠 + pitch 正弦点头；命中有效目标后立即退出并复位波形相位。
+#   统一执行 yaw 正弦扫描 + pitch 正弦点头；命中有效目标后立即退出并复位波形相位。
 # false: 关闭自旋。空闲/搜索态无解时云台保持当前姿态并禁火，不再扫掠/点头。
-# 仅在进程启动时读取，修改后需重启生效；扫掠步长/边界/点头幅度仍是模块内常量。
+# 仅在进程启动时读取，修改后需重启生效；正弦频率/扫描范围/点头幅度仍是模块内常量。enable_spin_search: false
 enable_spin_search: false
-
 # ----- 全向相机 1 (sursign="omni1") -----
 camera_name_omni1: "hikrobot"
 exposure_ms_omni1: 50.0

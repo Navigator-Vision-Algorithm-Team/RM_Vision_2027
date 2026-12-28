@@ -12,8 +12,8 @@ using namespace std::chrono_literals;
 
 namespace
 {
-// 守护线程巡检周期
-constexpr auto k_watchdog_tick = 100ms;
+// 守护线程单次 GetImageBuffer 等待超时
+constexpr unsigned int k_get_frame_timeout_ms = 100;
 // 启动后一直没有收到首帧的超时时间
 constexpr auto k_first_frame_timeout = 3s;
 // 曾经出过帧、但连续无新帧的超时时间（判定掉流）
@@ -46,7 +46,7 @@ HikRobot::HikRobot(
     exposure_ms, gain_, frame_rate_, transfer_size_);
 
   // 唯一的自有线程：负责相机的打开、参数下发、掉流巡检、停流与重启。
-  // 海康 SDK 内部线程只通过 on_frame() 投递帧数据。
+  // 守护线程通过 MV_CC_GetImageBuffer 主动取帧（不再使用 SDK 回调线程）。
   daemon_thread_ = std::thread{[this] {
     tools::logger()->info("[{}] Daemon thread started", device_name_);
 
@@ -106,43 +106,44 @@ void HikRobot::read(cv::Mat & img, std::chrono::steady_clock::time_point & times
   }
 }
 
-// static — called from SDK internal thread.  Must never throw (__stdcall boundary).
-void __stdcall HikRobot::on_image_callback(
-  unsigned char * pData, MV_FRAME_OUT_INFO_EX * pFrameInfo, void * pUser)
+// 处理 MV_CC_GetImageBuffer 取到的原始帧：SDK 内部缓存是 BayerRG8（像素格式见
+// dump），用 MV_CC_ConvertPixelType 转成 BGR 后入队。转换结果用的是自有
+// cv::Mat 内存，不再做 mat.clone() 的 4.66MB 整帧拷贝；SDK 缓存由调用方立即
+// 用 MV_CC_FreeImageBuffer 归还。
+void HikRobot::handle_frame(MV_FRAME_OUT & frame)
 {
-  if (!pUser) return;
-  try {
-    static_cast<HikRobot *>(pUser)->on_frame(pData, pFrameInfo);
-  } catch (...) {
-    // Absorb any exception — crossing __stdcall with an exception is UB.
-  }
-}
-
-// 回调必须短、快、不阻塞：只做校验、拷贝、计数与非阻塞入队。
-void HikRobot::on_frame(unsigned char * pData, MV_FRAME_OUT_INFO_EX * pFrameInfo)
-{
-  // 相机正在 shutdown，立即丢弃这一帧
   if (stopping_) return;
 
-  // Defensive: SDK may deliver NULL or zero-dimension frames on error
-  if (!pData || !pFrameInfo) return;
+  auto & info = frame.stFrameInfo;
+  if (!frame.pBufAddr || info.nWidth == 0 || info.nHeight == 0) return;
+  if (info.nWidth > 8192 || info.nHeight > 8192) return;
 
-  // Sanity-check dimensions — anything exceeding 8K is garbage
-  if (pFrameInfo->nWidth == 0 || pFrameInfo->nHeight == 0) return;
-  if (pFrameInfo->nWidth > 8192 || pFrameInfo->nHeight > 8192) return;
-
-  // MV_CC_RegisterImageCallBackForBGR 返回的是转换后的 BGR24 数据，
-  // 因此一帧的字节数应为 width * height * 3。
+  // 原始 BayerRG8 一帧 width*height*1 字节。
   const unsigned int expected_bytes =
-    static_cast<unsigned int>(pFrameInfo->nWidth) *
-    static_cast<unsigned int>(pFrameInfo->nHeight) * 3;
-  if (pFrameInfo->nFrameLen < expected_bytes) return;
+    static_cast<unsigned int>(info.nWidth) * static_cast<unsigned int>(info.nHeight);
+  if (info.nFrameLen < expected_bytes) return;
 
-  cv::Mat mat(pFrameInfo->nHeight, pFrameInfo->nWidth, CV_8UC3, pData);
-  if (mat.empty()) return;
+  cv::Mat bgr(info.nHeight, info.nWidth, CV_8UC3);
+  if (bgr.empty()) return;
+
+  MV_CC_PIXEL_CONVERT_PARAM convert{};
+  convert.nWidth = info.nWidth;
+  convert.nHeight = info.nHeight;
+  convert.enSrcPixelType = info.enPixelType;
+  convert.pSrcData = frame.pBufAddr;
+  convert.nSrcDataLen = info.nFrameLen;
+  convert.enDstPixelType = PixelType_Gvsp_BGR8_Packed;
+  convert.pDstBuffer = bgr.data;
+  convert.nDstBufferSize = static_cast<unsigned int>(bgr.total() * bgr.elemSize());
+  const unsigned int ret = MV_CC_ConvertPixelType(handle_, &convert);
+  if (ret != MV_OK) {
+    tools::logger()->warn(
+      "[{}] MV_CC_ConvertPixelType failed: {:#x} ({})", device_name_, ret, hik_error_name(ret));
+    return;
+  }
 
   CameraData data;
-  data.img = mat.clone();
+  data.img = std::move(bgr);
   data.timestamp = std::chrono::steady_clock::now();
 
   frame_counter_.fetch_add(1, std::memory_order_relaxed);
@@ -150,11 +151,10 @@ void HikRobot::on_frame(unsigned char * pData, MV_FRAME_OUT_INFO_EX * pFrameInfo
   if (!first_frame_received_.exchange(true)) {
     tools::logger()->info(
       "[{}] First frame received: {}x{} frame_num={} len={}",
-      device_name_, pFrameInfo->nWidth, pFrameInfo->nHeight,
-      pFrameInfo->nFrameNum, pFrameInfo->nFrameLen);
+      device_name_, info.nWidth, info.nHeight, info.nFrameNum, info.nFrameLen);
   }
 
-  // 队列满时丢弃旧帧、保留最新帧，绝不阻塞 SDK 回调线程
+  // 队列满时丢弃旧帧、保留最新帧，绝不阻塞取帧线程
   if (!data.img.empty()) {
     queue_.push(std::move(data));
   }
@@ -211,9 +211,8 @@ bool HikRobot::capture_start()
   ret = MV_USB_SetTransferWays(handle_, 2);
   log_step("SetTransferWays(2)", ret);
 
-  // Let the camera use its default pixel format rather than forcing BayerRG8.
-  // The SDK's BGR callback handles conversion regardless of source format.
-  // Different camera revisions may prefer different native formats.
+  // 不强制 PixelFormat：保持相机当前格式（实测 BayerRG8 0x01080009），
+  // 在 handle_frame() 中用 MV_CC_ConvertPixelType 转 BGR。
   set_enum_value("BalanceWhiteAuto", MV_BALANCEWHITE_AUTO_CONTINUOUS);
   set_enum_value("ExposureAuto", MV_EXPOSURE_AUTO_MODE_OFF);
   set_enum_value("GainAuto", MV_GAIN_MODE_OFF);
@@ -230,25 +229,20 @@ bool HikRobot::capture_start()
     log_step("SetTransferSize", ret);
   }
 
-  // Set internal buffer depth BEFORE registering callback.
-  // SDK default is only 1 image node per camera — with N cameras streaming
-  // simultaneously, a single buffer per camera is not enough to absorb USB
-  // transfer jitter.  MVS typically uses 4-8 nodes per camera.
+  // Set internal buffer depth for MV_CC_GetImageBuffer polling: without FreeImageBuffer
+  // at most this many nodes may be outstanding (SDK default is only 1).
   ret = MV_CC_SetImageNodeNum(handle_, 5);
   log_step("SetImageNodeNum(5)", ret);
 
-  // Register BGR callback BEFORE StartGrabbing.
-  // In callback mode, the SDK manages its own USB transfer threads and delivers
-  // frames via this callback — no polling threads compete for shared USB state.
-  ret = MV_CC_RegisterImageCallBackForBGR(handle_, on_image_callback, this);
-  if (ret != MV_OK) return fail_cleanup("RegisterImageCallBackForBGR", ret);
-
+  // 不再注册 BGR 回调：回调的 BGR 指针只在回调期间有效，只能 clone。
+  // 改用 MV_CC_GetImageBuffer 主动取帧，其内部缓存指针在 MV_CC_FreeImageBuffer 前一直有效；
+  // handle_frame() 用 MV_CC_ConvertPixelType 转为 BGR 的 cv::Mat 后直接入队，无额外拷贝。
   ret = MV_CC_StartGrabbing(handle_);
   if (ret != MV_OK) return fail_cleanup("StartGrabbing", ret);
 
   grabbing_ = true;
   tools::logger()->info(
-    "[{}] Capture started (callback mode), handle={}", device_name_, fmt::ptr(handle_));
+    "[{}] Capture started (GetImageBuffer mode), handle={}", device_name_, fmt::ptr(handle_));
 
   return true;
 }
@@ -284,7 +278,9 @@ void HikRobot::capture_stop()
     restart_count_.load(std::memory_order_relaxed));
 }
 
-// 巡检真实帧计数：出帧则刷新，连续无新帧或无首帧则返回，由守护线程重启相机。
+// 主动取帧 + 巡检：MV_CC_GetImageBuffer 阻塞最多 100ms 等帧，成功则 handle_frame
+// 转 BGR 入队并立刻归还 SDK 缓存；超时（MV_E_NODATA）则继续计时，连续无新帧
+// 或无首帧时返回，由守护线程重启相机。
 void HikRobot::watchdog_frames()
 {
   const auto start = std::chrono::steady_clock::now();
@@ -292,7 +288,20 @@ void HikRobot::watchdog_frames()
   auto last_counter = frame_counter_.load(std::memory_order_relaxed);
 
   while (!daemon_quit_) {
-    std::this_thread::sleep_for(k_watchdog_tick);
+    MV_FRAME_OUT frame{};
+    const unsigned int ret = MV_CC_GetImageBuffer(handle_, &frame, k_get_frame_timeout_ms);
+    if (ret == MV_OK) {
+      handle_frame(frame);
+      const unsigned int free_ret = MV_CC_FreeImageBuffer(handle_, &frame);
+      if (free_ret != MV_OK)
+        tools::logger()->warn(
+          "[{}] MV_CC_FreeImageBuffer failed: {:#x} ({})", device_name_, free_ret,
+          hik_error_name(free_ret));
+    } else if (ret != MV_E_NODATA) {
+      tools::logger()->warn(
+        "[{}] MV_CC_GetImageBuffer failed: {:#x} ({})", device_name_, ret, hik_error_name(ret));
+      return;
+    }
 
     const auto now = std::chrono::steady_clock::now();
     const auto counter = frame_counter_.load(std::memory_order_relaxed);
