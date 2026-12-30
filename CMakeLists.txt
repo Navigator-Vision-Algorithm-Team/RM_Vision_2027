@@ -99,6 +99,11 @@ if(TARGET soldier)
         soldier ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io io_soldier_can)
 endif()
 
+# 英雄单相机单 yaw 自瞄主程序（默认配置 configs/hero.yaml）
+# 不依赖 ROS2，任何环境均可构建；仅使用主相机与中转链路。
+add_executable(hero src/hero.cpp)
+target_link_libraries(hero ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim tools io)
+
 ##################calibration################
 # 旧的标定工具（capture / calibrate_camera / calibrate_handeye /
 # calibrate_robotworld_handeye / split_video）已清空，标定方案见 calibration/README.md。
@@ -148,7 +153,7 @@ add_subdirectory(tests)
 
 # 1) 可执行文件（if(TARGET) 保证只在对应目标被生成时安装；sentry 仅在找到 ROS2 时存在）
 set(ALL_EXES
-    soldier sentry_multithread)
+    hero soldier sentry_multithread)
 foreach(ex ${ALL_EXES})
     if(TARGET ${ex})
         install(TARGETS ${ex} RUNTIME DESTINATION bin)

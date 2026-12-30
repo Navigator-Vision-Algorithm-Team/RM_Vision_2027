@@ -1,0 +1,71 @@
+# 英雄（3V3 单相机单 yaw）自瞄配置，供 src/hero.cpp 使用
+#####-----敌我与中转-----#####
+enemy_color: "red"            # 敌方颜色 red/blue，运行时由裁判 robot_id 覆盖
+relay_prefix: "rm_vision"     # iceoryx2 主题前缀
+relay_timeout_ms: 200         # 中转链路超时，ms
+bullet_speed: 28.0            # 弹速，m/s
+
+#####-----录像-----#####
+record_fps_main: 30.0         # 录像抽帧率，Hz
+record_quality: 25            # 编码质量 1~51，越小越清晰
+
+#####-----主相机-----#####
+camera_name_main: "hikrobot"  # 相机后端，hikrobot / mindvision / Usbcamera
+serial_number_main: "DA8419579"  # 海康相机序列号
+frame_rate_main: 150.0        # 采集帧率，Hz
+exposure_ms_main: 5.0         # 曝光时间，ms
+gain_main: 8.0                # 模拟增益
+transfer_size_main: 1048576   # 传输包大小，字节
+
+#####-----YOLO 检测-----#####
+yolo_name: "yolov5"                       # 检测后端，yolov5 / yolov8 / yolo11
+device: "auto"                            # 推理设备，auto / CPU / GPU
+yolov5_model_path: "assets/yolov5.xml"    # YOLOv5 模型路径
+classify_model: "assets/tiny_resnet.onnx" # 装甲板分类模型路径
+min_confidence: 0.8                       # 检测置信度下限 0~1
+use_traditional: true                     # 是否启用传统灯条二次矫正
+
+#####-----ROI-----#####
+roi:
+  x: 420                      # ROI 左上角 x，px
+  y: 50                       # ROI 左上角 y，px
+  width: 600                  # ROI 宽，px
+  height: 600                 # ROI 高，px
+use_roi: false                # 是否启用 ROI
+
+#####-----传统灯条参数-----#####
+threshold: 150                # 二值化阈值 0~255
+max_angle_error: 45           # 灯条最大倾斜误差，degree
+min_lightbar_ratio: 1.5       # 灯条长宽比下限
+max_lightbar_ratio: 20        # 灯条长宽比上限
+min_lightbar_length: 8        # 灯条最小长度，px
+min_armor_ratio: 1            # 装甲板宽高比下限
+max_armor_ratio: 5            # 装甲板宽高比上限
+max_side_ratio: 1.5           # 双灯条长度比上限
+max_rectangular_error: 25     # 装甲板最大角度误差，degree
+
+#####-----相机标定（TODO: 替换为本车英雄相机实测标定）-----#####
+R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]  # 云台系到 IMU 体系旋转矩阵，行主序 3x3
+camera_matrix: [1788.870398, 0, 794.0206801, 0, 1787.640531, 530.2593712, 0, 0, 1]  # 相机内参，行主序 3x3，px
+distort_coeffs: [-0.08264512051, 0.4713602396, -0.0006645708206, 0.004713404873, -3.332570112]  # 畸变系数，5 项
+R_camera2gimbal: [0, 0, 1, -1, 0, 0, 0, -1, 0]  # 相机系到云台系旋转矩阵，行主序 3x3
+t_camera2gimbal: [0.03084, 0.0, 0.08898]        # 相机光心在云台系下的平移，m
+
+#####-----目标跟踪-----#####
+min_detect_count: 5           # 进入 tracking 的连续检测帧数
+max_temp_lost_count: 25       # 目标丢失容忍帧数
+
+#####-----预测瞄准-----#####
+yaw_offset: 0.0               # yaw 静态补偿，degree
+pitch_offset: 0.75            # pitch 静态补偿，degree
+comming_angle: 60             # 目标接近判定角，degree
+leaving_angle: 20             # 目标远离判定角，degree
+decision_speed: 10            # 角速度阈值，rad/s
+high_speed_delay_time: 0.026  # 高速额外延迟补偿，s
+low_speed_delay_time: 0.010   # 低速额外延迟补偿，s
+
+#####-----开火判据-----#####
+auto_fire: true               # 是否允许自动开火
+first_tolerance: 1            # 近距离瞄准容差，degree
+second_tolerance: 5           # 远距离瞄准容差，degree
+judge_distance: 3             # 远近容差分界距离，m
