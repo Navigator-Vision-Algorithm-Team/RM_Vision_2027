@@ -19,6 +19,7 @@ ImuState from_wire(const info_relay::msg::Imu & sample)
   state.lower_yaw = static_cast<double>(sample.yaw_rad) - static_cast<double>(sample.upper_yaw_rad);
   state.gimbal_enable = sample.gimbal_enable != 0;
   state.autoaim_enabled = sample.autoaim_enabled != 0;
+  state.gimbal_type = sample.gimbal_type;
   return state;
 }
 

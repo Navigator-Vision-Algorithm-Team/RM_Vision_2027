@@ -28,7 +28,7 @@ namespace io::relay
 // 功能：把共享内存里的姿态样本还原成进程内姿态
 // 输入：
 //   sample  中转发布的 Imu 样本只读视图
-// 输出：ImuState，角度单位 rad；lower_yaw 由 yaw 与关节角合成
+// 输出：ImuState，角度单位 rad；lower_yaw 由 yaw 与关节角合成；gimbal_type 原样透传
 // 备注：双yaw 构型下 upper_yaw_rad 是小yaw 相对大yaw 的关节角，
 //       因此 lower_yaw = yaw_rad - upper_yaw_rad；单yaw 构型该字段为 0，两者相等
 ImuState from_wire(const info_relay::msg::Imu & sample);

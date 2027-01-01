@@ -14,6 +14,7 @@
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tools/exiter.hpp"
+#include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/recorder.hpp"
 #include "tools/yaml.hpp"
@@ -27,7 +28,8 @@ const std::string keys =  // 命令行参数定义
 // 功能：英雄单相机自瞄主循环，采集图像完成检测、跟踪、瞄准并下发云台指令
 // 输入：argc/argv 命令行参数，可位置传入配置文件路径
 // 输出：无（通过中转发送 io::Command）
-// 备注：下发 yaw/pitch 为世界系绝对角；无目标或链路失效时保持当前姿态并禁火
+// 备注：下发 yaw/pitch 为世界系绝对角；按单 yaw 读取姿态，未收到有效 IMU 前不下发；
+//       无目标或链路失效时保持当前姿态并禁火
 int main(int argc, char * argv[])
 {
   cv::CommandLineParser cli(argc, argv, keys);
@@ -54,6 +56,8 @@ int main(int argc, char * argv[])
   main_job.pin_cpu = false;
   main_job.single_thread_cpu = false;
   auto_aim::multithread::YoloPipeline pipeline(config_path, {main_job}, false);  // 检测推理管道
+  bool imu_ready = false;  // 是否已收到有效 IMU；未收到前不下发，避免把零姿态当目标角
+  bool gimbal_type_logged = false;  // 云台构型是否已打印，只打印一次
 
   while (!exiter.exit()) {
     pipeline.set_inference_enabled(relay.is_game_started());
@@ -63,10 +67,19 @@ int main(int argc, char * argv[])
     if (status == auto_aim::multithread::WaitStatus::Timeout) continue;
     if (frame.img.empty()) continue;
 
-    const auto imu = relay.imu_state_at(frame.timestamp - 1ms);  // 帧时刻插值 IMU 姿态
-    // 单 yaw 构型下 upper_yaw 与 lower_yaw 相等
+    const auto imu = relay.single_yaw_imu_state_at(frame.timestamp - 1ms);  // 帧时刻插值单 yaw 姿态
+    if (!gimbal_type_logged && imu.gimbal_type != 0) {
+      gimbal_type_logged = true;
+      if (imu.gimbal_type == 1) {
+        tools::logger()->info("[Hero] 云台构型 gimbal_type=1（单 yaw）");
+      } else {
+        tools::logger()->warn(
+          "[Hero] 中转上报 gimbal_type={}（期望 1 单 yaw），按单 yaw 数据读取", imu.gimbal_type);
+      }
+    }
+    if (relay.link_ok()) imu_ready = true;  // 首次链路健康后允许下发
     const Eigen::Quaterniond q_gimbal(  // 云台系到世界系四元数
-      Eigen::AngleAxisd(imu.upper_yaw, Eigen::Vector3d::UnitZ()) *
+      Eigen::AngleAxisd(imu.yaw, Eigen::Vector3d::UnitZ()) *
       Eigen::AngleAxisd(imu.pitch, Eigen::Vector3d::UnitY()) *
       Eigen::AngleAxisd(imu.roll, Eigen::Vector3d::UnitX()));
     if (const auto own_red = relay.own_team_red()) {  // 己方红蓝，由裁判 robot_id 给出
@@ -112,7 +125,8 @@ int main(int argc, char * argv[])
     }
 
     recorder.record(frame.img, q_gimbal, frame.timestamp, overlay);
-    relay.send(command);
+    // 收到有效 IMU 后才下发：链路失效时继续发送最后姿态（shoot 由 RelayClient 强制清零）
+    if (imu_ready) relay.send(command);
   }
   return 0;
 }

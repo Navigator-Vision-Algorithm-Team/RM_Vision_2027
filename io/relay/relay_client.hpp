@@ -6,7 +6,7 @@
  *
  * 数据流：
  *   中转进程 → 共享内存 imu / robot / game / health → 本类接收线程 → 快照 + 姿态样本队列
- *   → 主循环按需取用（imu_state_at / referee_state / can_shoot …）；
+ *   → 主循环按需取用（imu_state_at / single_yaw_imu_state_at / referee_state / can_shoot …）；
  *   主循环 send() → 待发槽 → 接收线程下一拍发布 cmd_aim → 中转进程写串口/CAN。
  *
  * 线程：
@@ -62,14 +62,22 @@ public:
   // 输入：
   //   t  目标时刻，steady_clock 时间点
   // 输出：ImuState，角度单位 rad；没有可用样本时返回零姿态
-  // 备注：只读快照，不阻塞；样本时间戳来自中转
+  // 备注：只读快照，不阻塞；样本时间戳来自中转；双 yaw 哨兵构型专用
   ImuState imu_state_at(std::chrono::steady_clock::time_point t);
 
-  // 功能：把姿态合成成云台到世界的旋转（Rz(lower)·Ry(pitch)·Rx(roll)）
+  // 功能：取指定时刻的单 yaw 云台姿态（英雄等单 yaw 构型专用）
+  // 输入：
+  //   t  目标时刻，steady_clock 时间点
+  // 输出：SingleYawImuState，角度单位 rad；没有可用样本时返回零姿态
+  // 备注：yaw 取中转 Imu.yaw_rad（英雄 0x0503 唯一 yaw），不读取双 yaw 关节字段；
+  //       在已收到样本间线性插值，只读快照，不阻塞
+  SingleYawImuState single_yaw_imu_state_at(std::chrono::steady_clock::time_point t);
+
+  // 功能：把姿态合成成云台到世界的旋转（Rz(lower_yaw)·Ry(pitch)·Rx(roll)）
   // 输入：
   //   t  目标时刻
   // 输出：单位四元数或对应姿态
-  // 备注：与原先直连串口时的约定一致；单 yaw 构型下 upper == lower
+  // 备注：哨兵双 yaw 构型专用；单 yaw 构型请用 single_yaw_imu_state_at 后自行合成
   Eigen::Quaterniond imu_at(std::chrono::steady_clock::time_point t);
 
   // 功能：下发云台瞄准指令

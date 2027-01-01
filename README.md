@@ -19,6 +19,7 @@
 - **目标跟踪与自瞄**：包含跟踪、瞄准决策和射击控制模块；IMM/EKF 参数可在配置文件中调整。
 - **相机与通信**：集成海康、迈德威视相机适配，以及串口、CAN 和可选 ROS 2 接口。
 - **多相机哨兵感知**：提供哨兵多线程入口和全向感知任务；此入口仅在找到所需 ROS 2 依赖时构建。
+- **英雄单相机自瞄**：提供 `hero` 入口，读取单 yaw 云台姿态，完成检测、跟踪、瞄准与开火控制。
 - **仿真与回放**：可用 fake 数据源模拟串口和相机输入，记录会话、注入异常并回放数据，无需连接真实下位机或相机。
 - **标定与调试**：提供相机内参、外参标定程序，以及协议文档和跟踪器调参手册。
 
@@ -56,7 +57,7 @@ RM_Vision_2027/
 
 | 路径 | 用途 |
 | --- | --- |
-| `src/` | 程序入口：标准自瞄、步兵与哨兵 |
+| `src/` | 程序入口：标准自瞄、步兵、英雄与哨兵 |
 | `tasks/auto_aim/` | 装甲板检测、YOLO、PnP、跟踪、自瞄与射击逻辑 |
 | `tasks/omniperception/` | 哨兵全向感知及多相机相关任务 |
 | `tasks/auto_buff/` | 打符相关代码，当前不加入默认构建 |
@@ -74,7 +75,7 @@ RM_Vision_2027/
 - 支持 C++20 的 C++ 编译器（如 GCC）
 - OpenCV、fmt、Eigen3、spdlog、yaml-cpp、nlohmann-json、libusb-1.0 开发包
 - OpenVINO：默认优先使用仓库提供的 2024.6.0 运行库；也可以通过 `OpenVINO_DIR` 指定本机安装版本
-- ROS 2 为可选依赖：未找到 ROS 2 时，标准自瞄与步兵目标仍可构建；哨兵 ROS 2 目标会跳过
+- ROS 2 为可选依赖：未找到 ROS 2 时，标准自瞄、步兵与英雄目标仍可构建；哨兵 ROS 2 目标会跳过
 
 在 Ubuntu/Debian 系统上，常用系统依赖可通过以下命令安装：
 
@@ -159,6 +160,7 @@ cmake -S . -B build -DSP_CONFIG=configs/soldier.yaml
 | --- | --- | --- |
 | `mt_standard` | 标准自瞄主程序，检测、跟踪、瞄准并通过串口发送指令 | `configs/mtstandard.yaml` |
 | `soldier` | 步兵目标检测和 PnP 解算入口 | `configs/soldier.yaml` |
+| `hero` | 英雄单相机单 yaw 自瞄入口 | `configs/hero.yaml` |
 | `calibrate_intrinsics` | 相机内参标定工具 | 运行 `--help` 查看参数 |
 | `calibrate_extrinsic` | 相机外参标定工具 | 运行 `--help` 查看参数 |
 | `sentry_multithread` | 哨兵多线程及全向感知入口；仅在配置时找到 ROS 2 依赖后生成 | `configs/sentry_example.yaml` |
@@ -178,6 +180,9 @@ cmake -S . -B build -DSP_CONFIG=configs/soldier.yaml
 # 步兵入口
 ./build/soldier configs/soldier.yaml
 
+# 英雄入口
+./build/hero configs/hero.yaml
+
 # 哨兵入口：仅在构建时检测到 ROS 2 依赖后可用
 ./build/sentry_multithread configs/sentry_example.yaml
 ```
@@ -188,6 +193,7 @@ cmake -S . -B build -DSP_CONFIG=configs/soldier.yaml
 
 - **标准自瞄**：从 `configs/mtstandard.yaml` 开始，按车辆修改模型路径、相机、串口、相机内参和相机到云台的外参。
 - **步兵**：使用 `configs/soldier.yaml`。它包含 YOLO、PnP、串口、CAN 和 ROS 2 调试等配置项。
+- **英雄**：使用 `configs/hero.yaml`，单相机单 yaw 构型，通过 info_relay 订阅姿态与裁判状态。
 - **哨兵**：使用 `configs/sentry_example.yaml`；全向相机的启用集合、各相机参数和外参均需匹配实车。
 - **跟踪器**：IMM/EKF 参数位于 `configs/IMM.yaml`；调参建议见 [docs/ekf_imm_tuning.md](docs/ekf_imm_tuning.md) 和 [docs/kalman_tuning.md](docs/kalman_tuning.md)。
 

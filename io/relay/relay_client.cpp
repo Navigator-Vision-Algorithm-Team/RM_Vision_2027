@@ -250,6 +250,7 @@ ImuState RelayClient::interpolate_locked(int64_t t_ns) const
     // 使能位是离散量，取后帧（最新状态），不插值
     out.gimbal_enable = b.state.gimbal_enable;
     out.autoaim_enabled = b.state.autoaim_enabled;
+    out.gimbal_type = b.state.gimbal_type;
     return out;
   }
   return imu_samples_.back().state;
@@ -259,6 +260,20 @@ ImuState RelayClient::imu_state_at(std::chrono::steady_clock::time_point t)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   return interpolate_locked(to_ns(t));
+}
+
+SingleYawImuState RelayClient::single_yaw_imu_state_at(std::chrono::steady_clock::time_point t)
+{
+  const ImuState state = imu_state_at(t);
+  SingleYawImuState out;
+  out.pitch = state.pitch;
+  out.roll = state.roll;
+  // from_wire 把线格式 yaw_rad 写入 upper_yaw；英雄 14 字节 0x0503 只有一个 yaw
+  out.yaw = state.upper_yaw;
+  out.gimbal_enable = state.gimbal_enable;
+  out.autoaim_enabled = state.autoaim_enabled;
+  out.gimbal_type = state.gimbal_type;
+  return out;
 }
 
 Eigen::Quaterniond RelayClient::imu_at(std::chrono::steady_clock::time_point t)

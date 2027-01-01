@@ -46,11 +46,11 @@ inline constexpr bool kPublishNavCmd = false;
 //   t_ns            ns   姿态插值的时间基准
 //   seq             —    丢样统计
 //   uptime_ms       ms   数值回落判定 MCU 重启，触发 reset_pending()
-//   gimbal_type     —    0 无云台 / 1 单yaw / 2 双yaw / 3 折叠
+//   gimbal_type     —    0 无云台 / 1 单yaw / 2 双yaw / 3 折叠（英雄 14B 0x0503 为 1）
 //   gimbal_enable   0/1  云台软件使能；0 时不应期望云台动作
 //   autoaim_enabled 0/1  MCU 对自瞄的最终裁决，视觉只服从不自裁
 //   pitch/yaw/roll  rad  合成 R_gimbal2world 送入 Solver
-//   upper_yaw_rad   rad  小yaw 关节角；lower_yaw = yaw_rad - upper_yaw_rad
+//   upper_yaw_rad   rad  小yaw 关节角；lower_yaw = yaw_rad - upper_yaw_rad；英雄单yaw 恒 0
 //   fold_yaw_rad    rad  本赛制恒为 0，仅保留解析
 //
 // robot —— 机器人状态，1Hz
