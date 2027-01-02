@@ -266,6 +266,18 @@ outpost_max_temp_lost_count: 75     # 前哨站目标最大临时丢失帧数
 #       （旧 tuning: 段无人读取，已删除；radius=0.2 / armor_num=4 硬编码在
 #         tasks/auto_aim/tracker.cpp 的 set_target()，max_dt 见 tracker.cpp）
 
+#####-----弹道解算（Ballistic）-----#####
+# model: vacuum = 旧纯重力抛物线；quadratic_drag = 二维二次空气阻力（RK4 + 二分）
+# 换弹丸只改 mass_kg / diameter_m / drag_coefficient；
+# k = rho * Cd * pi * D^2 / (8 * m)，单位 1/m
+# 42mm 参考：mass_kg 0.041、diameter_m 0.042、Cd 0.50（弹速需同步改为实测值）
+ballistic:
+  model: quadratic_drag
+  mass_kg: 0.0032
+  diameter_m: 0.017
+  drag_coefficient: 0.50
+  air_density_kg_m3: 1.225
+
 # ----- 瞄准器 (Aimer) -----
 yaw_offset: 0                    # yaw 整体偏移 (度)，单枪管只调这一个 向左正
 pitch_offset: 0.75                  # pitch 整体偏移 (度)向上正

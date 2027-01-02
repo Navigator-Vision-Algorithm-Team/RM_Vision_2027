@@ -3,6 +3,8 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
 #include "tools/logger.hpp"
@@ -11,6 +13,62 @@
 
 namespace auto_aim
 {
+namespace
+{
+// 读取可选 ballistic 节：
+//   ballistic:
+//     model: quadratic_drag        # vacuum | quadratic_drag
+//     mass_kg: 0.0032
+//     diameter_m: 0.017
+//     drag_coefficient: 0.50
+//     air_density_kg_m3: 1.225     # 可省略，默认 1.225
+// 整节缺省时保持旧真空抛物线，兼容现有配置。
+std::optional<tools::BulletParams> load_ballistic(const YAML::Node & yaml)
+{
+  const auto node = yaml["ballistic"];
+  if (!node) {
+    tools::logger()->info("[Aimer] ballistic model: vacuum (no ballistic section)");
+    return std::nullopt;
+  }
+  if (!node.IsMap() || !node["model"]) {
+    tools::logger()->error("[Aimer] ballistic must be a map with a 'model' key");
+    std::exit(1);
+  }
+  const std::string model = node["model"].as<std::string>();
+  if (model == "vacuum") {
+    tools::logger()->info("[Aimer] ballistic model: vacuum");
+    return std::nullopt;
+  }
+  if (model != "quadratic_drag") {
+    tools::logger()->error("[Aimer] unknown ballistic.model '{}' (vacuum|quadratic_drag)", model);
+    std::exit(1);
+  }
+  for (const char * key : {"mass_kg", "diameter_m", "drag_coefficient"}) {
+    if (!node[key]) {
+      tools::logger()->error("[Aimer] ballistic.{} not found!", key);
+      std::exit(1);
+    }
+  }
+  tools::BulletParams params;
+  params.mass_kg = node["mass_kg"].as<double>();
+  params.diameter_m = node["diameter_m"].as<double>();
+  params.drag_coefficient = node["drag_coefficient"].as<double>();
+  params.air_density_kg_m3 =
+    node["air_density_kg_m3"] ? node["air_density_kg_m3"].as<double>() : 1.225;
+  if (!params.valid()) {
+    tools::logger()->error(
+      "[Aimer] invalid bullet params: mass={} diameter={} Cd={} rho={}", params.mass_kg,
+      params.diameter_m, params.drag_coefficient, params.air_density_kg_m3);
+    std::exit(1);
+  }
+  tools::logger()->info(
+    "[Aimer] ballistic model: quadratic_drag (m={}kg D={}m Cd={} rho={} k={:.4f}/m)",
+    params.mass_kg, params.diameter_m, params.drag_coefficient, params.air_density_kg_m3,
+    params.drag_k());
+  return params;
+}
+}  // namespace
+
 Aimer::Aimer(const std::string & config_path)
 : left_yaw_offset_(std::nullopt), right_yaw_offset_(std::nullopt)
 {
@@ -27,6 +85,14 @@ Aimer::Aimer(const std::string & config_path)
     right_yaw_offset_ = yaml["right_yaw_offset"].as<double>() / 57.3;  // degree to rad
     tools::logger()->info("[Aimer] successfully loading shootmode");
   }
+  bullet_params_ = load_ballistic(yaml);
+}
+
+tools::Trajectory Aimer::solve_trajectory(
+  const double bullet_speed, const double d, const double h) const
+{
+  if (bullet_params_) return tools::Trajectory(bullet_speed, d, h, *bullet_params_);
+  return tools::Trajectory(bullet_speed, d, h);
 }
 
 std::optional<io::Command> Aimer::aim(
@@ -66,7 +132,12 @@ std::optional<io::Command> Aimer::aim(
   double delay_time =
     std::abs(ekf_x_in[7]) > decision_speed_ ? high_speed_delay_time_ : low_speed_delay_time_;
 
-  if (bullet_speed < 14) bullet_speed = 23;
+  // 不同口径弹速差异很大（42mm 可低至 ~10 m/s），不能用 14 m/s 阈值判无效；
+  // 只对明显无效值（0/负数/NaN）回退到默认 23 m/s。
+  if (!std::isfinite(bullet_speed) || bullet_speed < 1.0) {
+    tools::logger()->warn("[Aimer] invalid bullet_speed {:.2f}, fallback to 23.0 m/s", bullet_speed);
+    bullet_speed = 23.0;
+  }
 
   // 考虑detecor和tracker所消耗的时间，此外假设aimer的用时可忽略不计
   auto future = timestamp;
@@ -93,7 +164,7 @@ std::optional<io::Command> Aimer::aim(
 
   Eigen::Vector3d xyz0 = aim_point0.xyza.head(3);
   auto d0 = std::sqrt(xyz0[0] * xyz0[0] + xyz0[1] * xyz0[1]);
-  tools::Trajectory trajectory0(bullet_speed, d0, xyz0[2]);
+  tools::Trajectory trajectory0 = solve_trajectory(bullet_speed, d0, xyz0[2]);
   if (trajectory0.unsolvable) {
     // tools::logger()->debug(
     //   "[Aimer] Unsolvable trajectory0: {:.2f} {:.2f} {:.2f}", bullet_speed, d0, xyz0[2]);
@@ -124,7 +195,7 @@ std::optional<io::Command> Aimer::aim(
     // 计算新弹道
     Eigen::Vector3d xyz = aim_point.xyza.head(3);
     double d = std::sqrt(xyz.x() * xyz.x() + xyz.y() * xyz.y());
-    current_traj = tools::Trajectory(bullet_speed, d, xyz.z());
+    current_traj = solve_trajectory(bullet_speed, d, xyz.z());
 
     // 检查弹道是否可解
     if (current_traj.unsolvable) {

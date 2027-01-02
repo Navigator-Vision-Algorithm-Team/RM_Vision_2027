@@ -66,6 +66,20 @@ t_camera2gimbal: [0.05985, 0.0875, 0.099]       # 相机光心在云台系(pitch
 min_detect_count: 5           # 进入 tracking 的连续检测帧数
 max_temp_lost_count: 25       # 目标丢失容忍帧数
 
+#####-----弹道解算（Ballistic）-----#####
+# model: vacuum = 旧纯重力抛物线；quadratic_drag = 二维二次空气阻力（RK4 + 二分）
+# 换弹丸只改 mass_kg / diameter_m / drag_coefficient；
+# k = rho * Cd * pi * D^2 / (8 * m)，单位 1/m
+# 当前配置 bullet_speed=28 m/s 按 17mm 填写；若实车为 42mm 慢速弹，
+# 请同时把 bullet_speed 改为实测弹速，并改上面的 mass_kg/diameter_m。
+# 42mm 参考：mass_kg 0.041、diameter_m 0.042、Cd 0.50
+ballistic:
+  model: quadratic_drag
+  mass_kg: 0.0032
+  diameter_m: 0.017
+  drag_coefficient: 0.50
+  air_density_kg_m3: 1.225
+
 #####-----预测瞄准-----#####
 yaw_offset: 0.0               # yaw 静态补偿，degree
 pitch_offset: 0.75            # pitch 静态补偿，degree

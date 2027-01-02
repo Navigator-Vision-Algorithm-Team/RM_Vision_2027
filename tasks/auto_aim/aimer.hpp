@@ -10,6 +10,7 @@
 #include "io/command.hpp"
 #include "io/mode.hpp"
 #include "target.hpp"
+#include "tools/trajectory.hpp"
 
 namespace auto_aim
 {
@@ -64,8 +65,11 @@ private:
   double high_speed_delay_time_;
   double low_speed_delay_time_;
   double decision_speed_;
+  // 空 = 旧真空抛物线；有值 = 二次空气阻力模型（来自配置 ballistic 节）
+  std::optional<tools::BulletParams> bullet_params_;
 
   AimPoint choose_aim_point(const Target & target);
+  tools::Trajectory solve_trajectory(double bullet_speed, double d, double h) const;
 };
 
 }  // namespace auto_aim
